@@ -1,14 +1,18 @@
 package cli
+import cli.ParseError.EmptyInput
 import config.ConfigLoader
 import function_programming_0.io.{FileProcessor, FileScanner, Selection}
+import function_programming_0.model.Replacement.Delete
 import function_programming_0.model._
 import function_programming_0.policy.{PolicyResolver, PolicyValidator}
 import function_programming_0.report.{Logger, Report}
 import function_programming_0.policy._
 
+import java.io.File
 import java.nio.file.{Files, Path, Paths}
 import java.time.LocalDateTime
 import scala.io.StdIn
+import scala.sys.process.stringSeqToProcess
 import scala.util.Try
 
 sealed trait AppError {
@@ -97,6 +101,9 @@ object IOError {
   final case class ResolveFailed(error: String) extends IOError {
     val message = s"Не удалось переопределить: '$error'"
   }
+  final case class Unknown(error: String) extends IOError {
+    val message = s"Неизвестна ошибка: '$error'"
+  }
 }
 
 
@@ -123,6 +130,8 @@ class Menu(initialConfigPath: Path, ui:UserInterface) {
     initialConfigPath
   )
 
+  private val baseDir = Some(Path.of(new File(".").getCanonicalPath))
+
   private val items: Seq[MenuItem[Unit]] = Seq(
     MenuItem("Показать список политик",        "список всех политик",           () => Right(listPolicies())),
     MenuItem("Показать политику и правила",    "детали одной политики",         () => Right(showPolicy())),
@@ -131,7 +140,7 @@ class Menu(initialConfigPath: Path, ui:UserInterface) {
     MenuItem("Удалить политику",               "удалить политику",              () => Right(deletePolicy())),
     MenuItem("Составить политику из существующих", "композиция политик",        () => Right(composePolicy())),
     MenuItem("Проверить конфигурацию системы", "валидация",                     () => Right(validateConfig())),
-    MenuItem("Обработать файлы",               "применить политику к файлам",   () => Right(processFiles())),
+    MenuItem("Обработать файлы",               "применить политику к файлам",   () => Right(processFiles(baseDir))),
     MenuItem("Предварительный просмотр",       "анализ без записи",             () => Right(previewMatches())),
     MenuItem("Перезагрузить конфигурацию",     "reload",                        () => Right(reload())),
     MenuItem("Сохранить конфигурацию",         "save",                          () => Right(save()))
@@ -414,35 +423,16 @@ class Menu(initialConfigPath: Path, ui:UserInterface) {
             .filter(n => n >= 1 && n <= searchItems.length)
             .fold(ui.printLine("Неверный выбор")) { n =>
               searchItems(n - 1).action() match {
-                case Right(sm) => search = Some(sm)
+                case Right(sm) => search = sm.toOption // search = Some(sm)
                 case Left(err) => ui.printLine(s"Ошибка: $err")
               }
             }
       }
     }
 
-      //    ui.printLine("Укажите тип поиска(введите цифру с желаемой опцией):")
-      //    ui.printLine("1 - Точное значение")
-      //    ui.printLine("2 - Регулярное выражение")
-      //    ui.printLine("3 - Словарь значений")
-      //    ui.printLine("4 - Встроенный тип данных")
-      //    val search: SearchMethod = StdIn.readLine("> ").trim match {
-      //      case "1" => SearchMethod.Exact(StdIn.readLine("Введите значение: ").trim)
-      //      case "2" => SearchMethod.Regex(StdIn.readLine("Введите выражение: ").trim, StdIn.readLine("Флаг (напр. i для регистронезависимости): ").trim) // например, \bhello\b
-      //      case "3" => SearchMethod.Dictionary(StdIn.readLine("Введите значения через | : ").split("\\|").map(_.trim).filter(_.nonEmpty).toList)
-      //      case "4" =>
-      //        ui.printLine("Имеющиеся строенные типы: email, phone, ipv4, url, password, token")
-      //        SearchMethod.Builtin(StdIn.readLine("Введите необходымый тип: ").trim)
-      //      case _ => return None
-      //    }
 
       def _constant(): Either[AppError, Replacement.Constant] = {
         val repl = Replacement.Constant(ui.readString("Введите значение: ").trim)
-        Right(repl)
-      }
-
-      def _delete(): Either[AppError, Replacement.Delete] = {
-        val repl = Replacement.Delete
         Right(repl)
       }
 
@@ -466,7 +456,7 @@ class Menu(initialConfigPath: Path, ui:UserInterface) {
       // Вложенное меню добавления типа замены
       val replaceItems: Seq[MenuItem[Either[AppError, Replacement]]] = Seq(
         MenuItem("Замена константой", "---", () => Right(_constant())),
-        MenuItem("Удаление поля", "---", () => Right(_delete())),
+        MenuItem("Удаление поля", "---", () => Right(Right(Replacement.Delete))),
         MenuItem("Маскирование", "---", () => Right(_mask())),
         MenuItem("Замена псевдонимом", "---", () => Right(_alias())),
         MenuItem("Замена значением из списка", "---", () => Right(_fromlist()))
@@ -483,31 +473,13 @@ class Menu(initialConfigPath: Path, ui:UserInterface) {
               .filter(n => n >= 1 && n <= replaceItems.length) // <-- было searchItems
               .fold(ui.printLine("Неверный выбор")) { n =>
                 replaceItems(n - 1).action() match { // <-- было searchItems
-                  case Right(r) => repl = Some(r)
+                  case Right(r) => repl = r.toOption // repl = Some(r)
                   case Left(err) => ui.printLine(s"Ошибка: $err")
                 }
               }
         }
       }
 
-
-      //    ui.printLine("Введите необходимый тип замены (выберите нужную цифру):")
-      //    ui.printLine("1 - Замена константой")
-      //    ui.printLine("2 - Удаление поля")
-      //    ui.printLine("3 - Маскирование")
-      //    ui.printLine("4 - Замена псевдонимом")
-      //    ui.printLine("5 - Замена значением из списка")
-      //    val repl: Replacement = StdIn.readLine("> ").trim match {
-      //      case "1" => Replacement.Constant(StdIn.readLine("Введите значение: ").trim)
-      //      case "2" => Replacement.Delete
-      //      case "3" =>
-      //        val p = Try(StdIn.readLine("Введите кол-во символов, которое не будет маскироваться в начале: ").trim.toInt).getOrElse(0)
-      //        val s = Try(StdIn.readLine("Введите кол-во символов, которое не будет маскироваться в конце: ").trim.toInt).getOrElse(0)
-      //        Replacement.Mask(p, s)
-      //      case "4" => Replacement.Alias(StdIn.readLine("Введите начало псевдонима: ").trim)
-      //      case "5" => Replacement.FromList(StdIn.readLine("Введите значения через | : ").split("\\|").map(_.trim).filter(_.nonEmpty).toList)
-      //      case _   => return None
-      //    }
       val prio = Try(ui.readString("Введите приоритет правила ив виде числа (по умолчанию 0): ").toInt).getOrElse(0)
       val active = ui.readString("Ваше правило активно на данный момент? (y/n): ").trim.toLowerCase.startsWith("y")
       (search, repl) match {
@@ -564,43 +536,13 @@ class Menu(initialConfigPath: Path, ui:UserInterface) {
     )
 
     val chooseSelMenu = new Menues(s"Добавление источника текста для обработки", chooseSelItems, ui)
-    var loop = true
-    while (loop) {
       chooseSelMenu.printMenu()
-      ui.readString("> ").trim match {
-        case "q" => loop = false
-        case s =>
-          s.toIntOption
-            .filter(n => n >= 1 && n <= chooseSelItems.length) // <-- было searchItems
-            .fold(ui.printLine("Неверный выбор")) { n =>
-              chooseSelItems(n - 1).action() match { // <-- было searchItems
-                case Right(sel) => sel = Some(sel)
-                case Left(err) => ui.printLine(s"Ошибка: $err")
-              }
-            }
-      }
-    }
-
-//    ui.printLine("Выберите источник (введите подходящую цифру):")
-//    ui.printLine("1 - Один файл")
-//    ui.printLine("2 - Несколько файлов (вводятся через ;)")
-//    ui.printLine("3 - Каталог (без вложенний)")
-//    ui.printLine("4 - Каталог (с вложениями)")
-//    StdIn.readLine("> ").trim match {
-//      case "1" =>
-//        val p = Paths.get(StdIn.readLine("Введите путь: ").trim)
-//        Some(Selection.SingleFile(p) -> None)
-//      case "2" =>
-//        val ps = StdIn.readLine("Введите пути через ; : ").split(";").map(_.trim).filter(_.nonEmpty).map(Paths.get(_)).toList
-//        Some(Selection.MultipleFiles(ps) -> None)
-//      case "3" =>
-//        val p = Paths.get(StdIn.readLine("Введите каталог: ").trim)
-//        Some(Selection.Directory(p, recursive = false) -> Some(p))
-//      case "4" =>
-//        val p = Paths.get(StdIn.readLine("Введите каталог: ").trim)
-//        Some(Selection.Directory(p, recursive = true) -> Some(p))
-//      case _ => None
-//    }
+      ui.readString("> ").trim
+        .toIntOption
+        .filter(n => n >= 1 && n <= chooseSelItems.length)
+        .map( n =>
+          chooseSelItems(n - 1).action().flatten
+        ).getOrElse(Left(ParseError.EmptyInput))
   }
   // ввод имени политики (используется в previewMatches() и processFiles())
   private def selectPolicy(): Either[AppError, String] = {
@@ -614,27 +556,6 @@ class Menu(initialConfigPath: Path, ui:UserInterface) {
   }
 
   // анализ всех файлов и предпоказ совпадений
-//  private def previewMatches(): Unit = {
-//    val pol = selectPolicy().getOrElse(return)
-//    val resolved = resolveOrReport(pol).getOrElse(return)
-//    val (sel, _) = chooseSelection().getOrElse(return) // получаем файл(ы) для обработки и возможный каталог
-//    val files = FileScanner.scan(sel, state.cfg.settings.allowedExtensions, Paths.get(state.cfg.settings.outputDir))
-//    ui.printLine(s"Найдено файлов: ${files.size}. Анализ...")
-//    files.foreach { f =>
-//      FileProcessor.analyze(f, resolved.rules) match {
-//        case Right(prev) =>
-//          ui.printLine(s"\n- Файл: ${f.getFileName}.")
-//          ui.printLine(s"  Найдено совпадений: ${prev.matches.size}, конфликтов: ${prev.conflicts.size}.")
-//          prev.matches.take(20).foreach { m => // показываем первые 20 совпадений
-//            // НЕ выводим само значение, только тип/правило/позицию
-//            ui.printLine(s"    [${m.rule.id}] позиция ${m.start}-${m.end} (len=${m.end - m.start}).")
-//          }
-//          if (prev.matches.size > 20) ui.printLine(s"    ... и ещё ${prev.matches.size - 20}.")
-//        case Left(e) => ui.printLine(s"- Файл ${f.getFileName}: $e.")
-//      }
-//    }
-//  }
-
   private def previewMatches(): Either[AppError, Unit] = {
     for {
       // pol <- selectPolicy().toRight(DomainError.PolicyNotFound)
@@ -668,7 +589,7 @@ class Menu(initialConfigPath: Path, ui:UserInterface) {
   }
 
   // прогон файлов - анализ, совпадения, конфликты...
-  private def processFiles(): Either[AppError, Unit] = {
+  private def processFiles(baseDir:Option[Path]): Either[AppError, Unit] = {
     for {
       // pol <- selectPolicy().toRight(DomainError.PolicyNotFound)
       pol <- selectPolicy()
@@ -680,11 +601,11 @@ class Menu(initialConfigPath: Path, ui:UserInterface) {
       _ <- if (files.isEmpty) {
         Left(IOError.NoFilesFound)
       } else Right(())
-      _ <- processFilesInner(pol, resolved, files, outDir)
+      _ <- processFilesInner(pol, resolved, files, outDir, baseDir)
     } yield ()
   }
 
-  private def processFilesInner(pol: String, resolved: ResolvedPolicy, files: List[Path], outDir: Path): Either[AppError, Unit] = {
+  private def processFilesInner(pol: String, resolved: ResolvedPolicy, files: List[Path], outDir: Path, baseDir:Option[Path]): Either[AppError, Unit] = {
     // предварительный анализ
     ui.printLine(s"Найдено файлов: ${files.size}. Анализ...")
     val previews = files.map(f => f -> FileProcessor.analyze(f, resolved.rules))

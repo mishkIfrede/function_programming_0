@@ -1,4 +1,3 @@
-package function_programming_0
 import cli.Commands
 import config.ConfigLoader
 import function_programming_0.report.Logger
