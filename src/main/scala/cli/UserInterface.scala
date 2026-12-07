@@ -15,13 +15,6 @@ trait UserInterface {
 
     def readInt(prompt: String): Option[Int] =
       readString(prompt).trim.toIntOption
-
-//    def readInt(prompt: String, from: Int, to: Int): Either[AppError, Int] =
-//    val raw = ui.readString(prompt).trim
-//    raw.toIntOption match
-//    case Some(n) if n >= from && n <= to => Right(n)
-//    case Some(n)                         => Left(ParseError.OutOfRange(n, from, to))
-//    case None                            => Left(ParseError.NotANumber(raw))
 }
 
 case object CLI extends UserInterface {
@@ -30,4 +23,16 @@ case object CLI extends UserInterface {
   override def readString(): String = StdIn.readLine()
 
   override def readInt(): Int = StdIn.readInt()
+}
+// адаптер дляя UserInterface - оборачивает все предшествуюющщие методы в IO
+class IO_CLI(ui: UserInterface) {
+  def printLine(line: String): IO[Unit] = IO(() => ui.printLine(line))
+
+  def readString(): IO[String] = IO(() => ui.readString())
+
+  def readString(prompt: String): IO[String] = IO(() => ui.readString(prompt))
+
+  def readInt(): IO[Int] = IO(() => ui.readInt())
+
+  def readInt(prompt: String): IO[Option[Int]] = IO(() => ui.readInt(prompt))
 }
